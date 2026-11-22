@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .ring import LinearizedBuffer, Segment
+from .ring import LinearizedBuffer
 
 HEADER_SIZE = 1
 INDEX_SIZE = 2
@@ -81,7 +81,7 @@ class FramingResult:
     ring: LinearizedBuffer
 
 
-def frame(ring: LinearizedBuffer) -> FramingResult:
+def frame(ring: LinearizedBuffer, offset: int = 0) -> FramingResult:
     """Walk the linearized stream and return frames plus structural events.
 
     Physical wrap is reported separately from an execution gap. Each
@@ -89,6 +89,9 @@ def frame(ring: LinearizedBuffer) -> FramingResult:
     not guarantee that a packet continues across the physical wrap. Packet
     and decoder continuity are kept only when both regions begin and
     end on verified frame boundaries and their packet indexes connect.
+
+    ``offset`` is added to every stream offset, for a buffer that follows
+    others in the stream of its core.
     """
     frames: list[Frame] = []
     events: list[FramingEvent] = []
@@ -98,7 +101,7 @@ def frame(ring: LinearizedBuffer) -> FramingResult:
             FramingEvent(
                 kind=FramingEventKind.TRACE_LOST,
                 segment_index=0,
-                stream_offset=0,
+                stream_offset=offset,
                 detail="hardware reported encoder FIFO overflow",
             )
         )
@@ -108,7 +111,7 @@ def frame(ring: LinearizedBuffer) -> FramingResult:
             FramingEvent(
                 kind=FramingEventKind.WRAP_BOUNDARY,
                 segment_index=1,
-                stream_offset=ring.seam,
+                stream_offset=offset + ring.seam,
                 detail="circular trace memory wraps here",
             )
         )
@@ -118,7 +121,7 @@ def frame(ring: LinearizedBuffer) -> FramingResult:
     for seg_idx, seg in enumerate(ring.segments):
         previous_index, previous_ended_cleanly = _walk_segment(
             seg_idx,
-            seg,
+            offset + seg.start,
             ring.slice(seg),
             frames,
             events,
@@ -131,7 +134,7 @@ def frame(ring: LinearizedBuffer) -> FramingResult:
 
 def _walk_segment(
     seg_idx: int,
-    seg: Segment,
+    start: int,
     data: bytes,
     frames_out: list[Frame],
     events_out: list[FramingEvent],
@@ -139,7 +142,7 @@ def _walk_segment(
     *,
     recovering_from_gap: bool,
 ) -> tuple[int | None, bool]:
-    """Frame one physical region.
+    """Frame one physical region, ``data``, that starts at stream offset ``start``.
 
     Return the last packet index and whether the region ended on a verified
     frame boundary. A caller may carry that index into the next region only
@@ -151,9 +154,9 @@ def _walk_segment(
             FramingEvent(
                 kind=FramingEventKind.NO_ANCHOR,
                 segment_index=seg_idx,
-                stream_offset=seg.start,
+                stream_offset=start,
                 detail="no anchor found in this physical region",
-                span=seg.length,
+                span=len(data),
             )
         )
 
@@ -169,7 +172,7 @@ def _walk_segment(
                 FramingEvent(
                     kind=FramingEventKind.ALIGNMENT_LOST,
                     segment_index=seg_idx,
-                    stream_offset=seg.start,
+                    stream_offset=start,
                     detail=(f"cannot reconstruct {tag_start} bytes before the first verified packet boundary"),
                     span=tag_start,
                 )
@@ -180,9 +183,9 @@ def _walk_segment(
             FramingEvent(
                 kind=FramingEventKind.FRAMING_ERROR,
                 segment_index=seg_idx,
-                stream_offset=seg.start,
+                stream_offset=start,
                 detail="cannot establish packet alignment in physical region",
-                span=seg.length,
+                span=len(data),
             )
         )
         return None, False
@@ -198,7 +201,7 @@ def _walk_segment(
             FramingEvent(
                 kind=FramingEventKind.ANCHOR_FOUND,
                 segment_index=seg_idx,
-                stream_offset=seg.start + anchor,
+                stream_offset=start + anchor,
                 detail=f"clean packet boundary after {anchor - tag_start}-byte anchor tag",
                 span=anchor - tag_start,
             )
@@ -220,7 +223,7 @@ def _walk_segment(
                 FramingEvent(
                     kind=FramingEventKind.FRAMING_ERROR,
                     segment_index=seg_idx,
-                    stream_offset=seg.start + off,
+                    stream_offset=start + off,
                     detail=(f"invalid packet length {plen} (expected {PACKET_MIN_LEN}..{PACKET_MAX_LEN})"),
                     span=end - off,
                 )
@@ -231,7 +234,7 @@ def _walk_segment(
                 FramingEvent(
                     kind=FramingEventKind.PARTIAL_FRAME,
                     segment_index=seg_idx,
-                    stream_offset=seg.start + off,
+                    stream_offset=start + off,
                     detail=(f"frame cannot be reconstructed ({end - off} of {plen} bytes at physical-region end)"),
                     span=end - off,
                 )
@@ -242,7 +245,7 @@ def _walk_segment(
                 FramingEvent(
                     kind=FramingEventKind.FRAMING_ERROR,
                     segment_index=seg_idx,
-                    stream_offset=seg.start + off,
+                    stream_offset=start + off,
                     detail=f"reserved bits set in header 0x{header:02x}",
                     span=end - off,
                 )
@@ -260,7 +263,7 @@ def _walk_segment(
                     FramingEvent(
                         kind=FramingEventKind.INDEX_JUMP,
                         segment_index=seg_idx,
-                        stream_offset=seg.start + off,
+                        stream_offset=start + off,
                         detail=(
                             f"packet index jump. prev={previous_index} got={packet_index} "
                             f"expected={expected} missing_packets={forward_gap}"
@@ -273,7 +276,7 @@ def _walk_segment(
         frames_out.append(
             Frame(
                 segment_index=seg_idx,
-                stream_offset=seg.start + off,
+                stream_offset=start + off,
                 length=plen,
                 packet_index=packet_index,
                 payload=payload,

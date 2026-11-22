@@ -72,6 +72,33 @@ class TraceBuffer:
             resync_threshold=rec.resync_threshold,
         )
 
+    @classmethod
+    def from_stream(cls, desc: abi.CoreDesc, raw: bytes, params: abi.EncoderParams | None) -> TraceBuffer:
+        """Build a linear buffer of streamed bytes whose capacity and head are their length.
+
+        The descriptor flags are the hardware state at stream start, not after this bank, so the buffer leaves its
+        flags clear.
+        """
+        return cls(
+            core_id=desc.core_id,
+            raw=raw,
+            capacity=len(raw),
+            head_offset=len(raw),
+            memory_mode=int(abi.MemoryMode.LINEAR),
+            wrap_state=int(abi.WrapState.NOT_WRAPPED),
+            packet_format=desc.packet_format,
+            address_mode=desc.address_mode,
+            fifo_status_raw=desc.fifo_status_raw,
+            intr_status_raw=desc.intr_status_raw,
+            owner=desc.owner,
+            state=desc.state,
+            head_valid=True,
+            encoder_params=params,
+            segment_index=None,
+            resync_mode=desc.resync_mode,
+            resync_threshold=desc.resync_threshold,
+        )
+
     def __post_init__(self) -> None:
         if self.capacity <= 0:
             raise ContainerError(f"core {self.core_id} capacity {self.capacity} must be positive")
@@ -85,6 +112,59 @@ class TraceBuffer:
             raise ContainerError(
                 f"core {self.core_id} has memory_mode=LINEAR but wrap_state=WRAPPED, which is impossible"
             )
+
+
+@dataclass(frozen=True)
+class StreamCore:
+    """One core a version 2 stream describes, whether or not it wrote any bank."""
+
+    desc: abi.CoreDesc
+    encoder_params: abi.EncoderParams | None
+
+    @property
+    def core_id(self) -> int:
+        return self.desc.core_id
+
+
+@dataclass(frozen=True)
+class Epoch:
+    """One streamed bank of one core, in file order."""
+
+    core: StreamCore
+    seq: int
+    raw: bytes
+
+    @property
+    def core_id(self) -> int:
+        """Core that wrote this bank."""
+        return self.core.core_id
+
+    def buffer(self) -> TraceBuffer | None:
+        """Return the bank as a linear buffer, None when it has no bytes."""
+        if not self.raw:
+            return None
+        return TraceBuffer.from_stream(self.core.desc, self.raw, self.core.encoder_params)
+
+
+@dataclass(frozen=True)
+class TerminalCore:
+    """One core's entry of the TERMINAL record, RVOC values or 0xFF when unknown."""
+
+    core_id: int
+    state: int
+    error: int
+    last_seq: int
+
+
+@dataclass(frozen=True)
+class StreamStatus:
+    """End of a version 2 stream."""
+
+    # TERMINAL status, None when the file has no TERMINAL record
+    status: int | None = None
+    terminal_cores: tuple[TerminalCore, ...] = ()
+    # Offset and byte count of a partial final record that was dropped
+    truncated_tail: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -102,9 +182,15 @@ class Capture:
     app_elf_sha256: bytes | None
     cores: tuple[TraceBuffer, ...] = field(default_factory=tuple)
     fifo_emptied: bool | None = None  # None when the container has no END status
+    # Every CORE_DESC of a version 2 stream, in file order
+    stream_cores: tuple[StreamCore, ...] = field(default_factory=tuple)
+    epochs: tuple[Epoch, ...] = field(default_factory=tuple)
+    stream: StreamStatus | None = None  # None unless the container is a version 2 stream
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cores", tuple(self.cores))
+        object.__setattr__(self, "stream_cores", tuple(self.stream_cores))
+        object.__setattr__(self, "epochs", tuple(self.epochs))
         seen: set[int] = set()
         for c in self.cores:
             if c.core_id in seen:
@@ -115,5 +201,9 @@ class Capture:
 __all__ = [
     "Capture",
     "ContainerError",
+    "Epoch",
+    "StreamCore",
+    "StreamStatus",
+    "TerminalCore",
     "TraceBuffer",
 ]

@@ -31,7 +31,7 @@ def test_exception_is_taken_at_the_faulting_instruction(
     for name in IDF_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     with session.open_session(capture, elf=elf) as sess:
-        (view,) = [v for v in session.iter_cores(sess, None) if v.core.core_id == 0]
+        (view,) = [v for v in session.iter_cores(sess, None) if v.core_id == 0]
         events = list(view.events())
 
     at = next(i for i, e in enumerate(events) if isinstance(e, TraceTrap) and not e.interrupt)

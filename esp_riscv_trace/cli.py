@@ -172,7 +172,9 @@ def _session_views(args: _CaptureArgs, *, require_elf: bool) -> Iterator[list[Co
         for session in sessions:
             selected = list(iter_cores(session, args.core))
             if not selected:
-                ids = ", ".join(str(c.core_id) for c in session.cap.cores) or "(none)"
+                cap = session.cap
+                core_ids = [c.core_id for c in cap.cores] + [c.core_id for c in cap.stream_cores]
+                ids = ", ".join(str(core_id) for core_id in core_ids) or "(none)"
                 where = f" in {session.cap.source_path}" if len(sessions) > 1 else ""
                 log.die(
                     escape(f"no core matched --core {args.core}{where}. Present cores {ids}."),
@@ -353,16 +355,16 @@ def _render_stats(
         for i, (view, _snap, _diag) in enumerate(per_core):
             _write_header(sink, view, "stats", first=i == 0, debug=debug)
         merged = StatsSnapshot.merge(snap for _view, snap, _diag in per_core)
-        label = "cores=" + ",".join(str(view.core.core_id) for view, _snap, _diag in per_core)
+        label = "cores=" + ",".join(str(view.core_id) for view, _snap, _diag in per_core)
         _write_lines(sink, stats_exporter.format_stats(merged, top=top, per_block=per_block, label=label))
         for view, _snap, diag in per_core:
-            sink.write(f"\n# core-diagnostic   core={view.core.core_id}\n")
+            sink.write(f"\n# core-diagnostic   core={view.core_id}\n")
             _write_lines(sink, text_exporter.format_diagnostic(diag))
         return
 
     for i, (view, snapshot, diag) in enumerate(per_core):
         _write_header(sink, view, "stats", first=i == 0, debug=debug)
-        label = f"core={view.core.core_id}"
+        label = f"core={view.core_id}"
         _write_lines(sink, stats_exporter.format_stats(snapshot, top=top, per_block=per_block, label=label))
         _write_lines(sink, text_exporter.format_diagnostic(diag))
 
@@ -379,7 +381,7 @@ def _render_stats_of_captures(
     _write_lines(sink, text_exporter.format_capture_set([(view.note, diag) for view, _snap, diag in per_core], "stats"))
     by_core: dict[int, list[StatsSnapshot]] = {}
     for view, snap, _diag in per_core:
-        by_core.setdefault(view.core.core_id, []).append(snap)
+        by_core.setdefault(view.core_id, []).append(snap)
     captures = len({view.session.cap.source_path for view, _snap, _diag in per_core})
     if merge_cores:
         merged = StatsSnapshot.merge(snap for _view, snap, _diag in per_core)
@@ -424,7 +426,7 @@ def _cmd_profile(fmt: str, merge_cores: bool, **capture: Any) -> int:
         per_core = [_collect_profile(view) for view in views]
         by_core: dict[int, list[Profile]] = {}
         for view, profile, _diag in per_core:
-            by_core.setdefault(view.core.core_id, []).append(profile)
+            by_core.setdefault(view.core_id, []).append(profile)
         if merge_cores:
             name = "cores " + ",".join(str(core_id) for core_id in sorted(by_core))
             named = [(name, Profile.merge(p for core_id in sorted(by_core) for p in by_core[core_id]))]
@@ -504,7 +506,7 @@ def _write_history_text(sink: TextIO, per_core: Sequence[_CoreHistory]) -> None:
     for i, (view, history, diag) in enumerate(per_core):
         _write_header(sink, view, "history", first=i == 0, debug=False)
         session = view.session
-        label = f"core={view.core.core_id}"
+        label = f"core={view.core_id}"
         _write_lines(sink, history_exporter.format_history(history, session.image, session.resolver, label=label))
         _write_lines(sink, text_exporter.format_diagnostic(diag))
 
@@ -516,7 +518,7 @@ def _write_history_json(sink: TextIO, per_core: Sequence[_CoreHistory]) -> None:
         session = view.session
         cores.append(
             {
-                "core": view.core.core_id,
+                "core": view.core_id,
                 "chip": note.chip,
                 "source": note.source,
                 "elf_sha256_status": str(note.elf_sha_status),
@@ -539,18 +541,23 @@ def _write_history_json(sink: TextIO, per_core: Sequence[_CoreHistory]) -> None:
 
 
 def _write_header(sink: TextIO, view: CoreView, command: str, *, first: bool, debug: bool) -> None:
-    """Write one core's capture header, with its raw buffer under ``--debug``."""
+    """Write one core's capture header, with its raw buffer or epochs under ``--debug``."""
     if not first:
         sink.write("\n")
     _write_lines(sink, text_exporter.format_note(view.note, command))
-    if debug:
-        core = view.core
-        _write_lines(
-            sink,
-            text_exporter.format_raw_buffer(
-                core.raw, head_offset=core.head_offset, head_valid=core.head_valid, core_id=core.core_id
-            ),
-        )
+    if not debug:
+        return
+    core = view.core
+    if core is None:
+        epochs = [(seq, b"" if linear is None else linear.data) for seq, linear in view.epochs]
+        _write_lines(sink, text_exporter.format_epoch_buffers(epochs, core_id=view.core_id))
+        return
+    _write_lines(
+        sink,
+        text_exporter.format_raw_buffer(
+            core.raw, head_offset=core.head_offset, head_valid=core.head_valid, core_id=core.core_id
+        ),
+    )
 
 
 def _write_lines(sink: TextIO, lines: Sequence[str] | Iterator[str]) -> None:
@@ -572,7 +579,7 @@ def _print_summary(views: Sequence[CoreView], diags: Sequence[TraceDiagnostic]) 
     cap: Capture = session.cap
     captures = len({v.session.cap.source_path for v in views})
     source = cap.source_path if captures == 1 else f"{captures} captures"
-    ids = ",".join(str(core_id) for core_id in dict.fromkeys(v.core.core_id for v in views))
+    ids = ",".join(str(core_id) for core_id in dict.fromkeys(v.core_id for v in views))
     summary = (
         f"esp-riscv-trace: {source} chip={session.chip} cores=[{ids}] "
         f"instructions={sum(d.instructions for d in diags)} syncs={sum(d.syncs for d in diags)} "

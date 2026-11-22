@@ -40,14 +40,15 @@ pre-commit install -t pre-commit -t commit-msg
 
 ## Capturing a trace
 
-Enable `CONFIG_ESP_RISCV_TRACE_ENABLE` in the ESP-IDF application. The decoder reads loop-mode captures.
+Enable `CONFIG_ESP_RISCV_TRACE_ENABLE` in the ESP-IDF application. The decoder reads loop and stream captures.
 
 From OpenOCD (needs `CONFIG_ESP_RISCV_TRACE_OPENOCD`), in the telnet or GDB console:
 
 ```text
-esp riscv_trace start loop trace.esptrace        # start tracing every traced core
-esp riscv_trace stop                             # stop and write trace.esptrace
-esp riscv_trace start loop trace.esptrace 500    # stop by itself after 500 ms
+esp riscv_trace start loop trace.esptrace                # start tracing every traced core
+esp riscv_trace stop                                     # stop and write trace.esptrace
+esp riscv_trace start loop trace.esptrace -duration 500  # stop by itself after 500 ms
+esp riscv_trace start stream trace.esptrace              # write the trace to the file while the target runs
 ```
 
 After a panic, the firmware stops the trace before the debugger halts, and `esp riscv_trace stop` writes it.
@@ -56,7 +57,7 @@ After a panic, the firmware stops the trace before the debugger halts, and `esp 
 From a core dump: with core dump enabled, the trace starts at boot by default and the core dump stores the buffers.
 Pass the core dump ELF (for example from `esp-coredump info_corefile -s coredump.elf ...`) to this tool.
 
-One capture holds only the last few milliseconds before it stopped. [Profiling a running application][profiling]
+A loop-mode capture holds only the last few milliseconds before it stopped. [Profiling a running application][profiling]
 sums many captures.
 
 ## Quick start
@@ -75,7 +76,9 @@ Without `--elf`, `decode` still runs but prints functions as `?()`. ROM addresse
 ESP-IDF environment.
 
 `-h` after a command lists its options. [docs/commands.md][commands] describes the options and the output of every
-command, and [docs/api.md][api] the Python API.
+command, and [docs/api.md][api] the Python API. [Output format][output] explains how to read the results, for
+example that the `gaps` of the `decode` summary counts gap events, not missing instructions, and that `stats`
+percentages are shares of the decoded instructions, not CPU time.
 
 A core dump profile in the Left Heavy view of [speedscope](https://www.speedscope.app):
 
@@ -95,4 +98,5 @@ Apache 2.0. See [`LICENSE`](./LICENSE).
 
 [api]: https://github.com/espressif/esp-riscv-trace/blob/master/docs/api.md
 [commands]: https://github.com/espressif/esp-riscv-trace/blob/master/docs/commands.md
+[output]: https://github.com/espressif/esp-riscv-trace/blob/master/docs/commands.md#output-format
 [profiling]: https://github.com/espressif/esp-riscv-trace/blob/master/docs/commands.md#profiling-a-running-application

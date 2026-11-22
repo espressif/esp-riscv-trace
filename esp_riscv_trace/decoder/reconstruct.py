@@ -67,6 +67,8 @@ class GapReason(StrEnum):
     INFINITE_LOOP = "infinite_loop"
     # The core went to a reported address without a traced jump, as when a debugger sets the pc
     UNEXPLAINED_JUMP = "unexplained_jump"
+    # Each bank switch leaves a short gap. Reconstruction starts again with a fresh walker.
+    EPOCH_BOUNDARY = "epoch_boundary"
 
 
 _FRAMING_GAPS = {

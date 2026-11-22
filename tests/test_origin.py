@@ -472,7 +472,7 @@ def test_callee_saved_register_survives_an_untraced_call() -> None:
     assert (root.kind, root.stop) == (StepKind.UNKNOWN, StopReason.UNTRACED)
 
 
-@pytest.mark.parametrize("reason", [GapReason.TRACE_LOST, GapReason.PACKET_ERROR])
+@pytest.mark.parametrize("reason", [GapReason.TRACE_LOST, GapReason.PACKET_ERROR, GapReason.EPOCH_BOUNDARY])
 def test_lost_trace_stops_with_the_gap_reason(reason: GapReason) -> None:
     run = Run().block(MAIN, li(S0, 8)).add(gap(reason)).add(sync(MAIN + 4)).fault(LOAD_FAULT, MAIN + 4, lw(A4, S0, 0))
     root = run.origin({S0: 8})
