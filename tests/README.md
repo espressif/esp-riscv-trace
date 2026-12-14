@@ -31,6 +31,23 @@ trace-capable chip to the objdump comparison. Build it as below with `set-target
 SHA-256 starts with `d34c6aea`. If an app ELF is replaced, update `MIN_DISTINCT_WORDS` in
 `test_instruction_objdump.py` from the counts its comment describes.
 
+### Stream Captures
+
+`test_stream_captures.py` loads and decodes version 2 stream captures, taken with the same app built from ESP-IDF
+`19e73c1e465` (branch `riscv_trace_streaming`). Each target has its own app build for its stream captures:
+
+| File | Capture |
+| --- | --- |
+| `<target>/stream_stop.esptrace` | stream capture, stopped by `esp riscv_trace stop` |
+| `<target>/stream_panic.esptrace` | stream capture, ended by a panic |
+| `esp32c5/stream_reset.esptrace` | stream capture, ended by `reset run` |
+| `esp32c5/stream_tag_mismatch.esptrace` | stream capture, ended by a session tag the host did not write |
+| `built_apps/<target>_stream.elf` | the app ELF of the stream captures of that target |
+
+The targets are ESP32-C5, ESP32-C6 (PT 1.0) and ESP32-S31 (two cores). The SHA-256 of the stream ELFs starts with
+`ec6bb271` (C5), `8f2117f5` (C6) and `1ef01d00` (S31). The test checks the numbers of each file. Replacing a capture
+or its ELF needs new numbers in `FIXTURES`.
+
 ## Update the Captures
 
 Build the app with OpenOCD trace control, core dump to UART and a reproducible build. The app uses a minimal build,
@@ -76,6 +93,22 @@ encoder before the stop halt, otherwise `stop.esptrace` holds only Debug ROM cod
    esp-coredump --chip <target> info_corefile -t b64 -c coredump.b64 -s tests/<target>/coredump.elf \
        tests/built_apps/<target>.elf
    ```
+
+### Update the Stream Captures
+
+Build the app as above from ESP-IDF `19e73c1e465`, with the same `sdkconfig.fixture`, in a build directory such as
+`build_<target>_stream`, and copy the ELF to `tests/built_apps/<target>_stream.elf`. The OpenOCD build needs stream
+support (openocd-esp32 branch `riscv_trace_streaming`). Each capture starts after `reset run` and
+`riscv_trace_ocd: ready`, with `idle` typed on the console, then `esp riscv_trace start stream
+tests/<target>/stream_<name>.esptrace`. After 2 s (3 s on ESP32-C5) end it with
+
+- `stream_stop`, `esp riscv_trace stop`
+- `stream_panic`, `panic` typed on the console
+- `stream_reset`, `reset run`
+- `stream_tag_mismatch`, `mwh <RVOC address + 6> 0x1234`, with the RVOC address from `esp riscv_trace info`
+
+and wait for the `ended (` line in the OpenOCD log. Then update the numbers in `test_stream_captures.py` from the
+decoded files.
 
 ## Update the Expected Output
 

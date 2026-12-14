@@ -4,7 +4,19 @@
 
 from __future__ import annotations
 
-from helpers import BASE, JALR_X0_RA, NOP, FakeImage, make_buffer, make_frame, make_note, make_sync, pack_bits
+from helpers import (
+    BASE,
+    JALR_X0_RA,
+    NOP,
+    FakeImage,
+    make_buffer,
+    make_frame,
+    make_note,
+    make_sync,
+    pack_bits,
+    pack_packet,
+    pack_sync_payload,
+)
 
 from esp_riscv_trace.analysis.diagnostics import DiagnosticAccumulator
 from esp_riscv_trace.containers.base import TraceBuffer
@@ -29,22 +41,6 @@ from esp_riscv_trace.ir.events import (
     TraceWarning,
 )
 from esp_riscv_trace.snapshot import abi
-
-
-def _pkt(index: int, payload: bytes = b"\xaa\xbb") -> bytes:
-    plen = 3 + len(payload)
-    assert 4 <= plen <= 13
-    return bytes([plen, index & 0xFF, (index >> 8) & 0xFF]) + payload
-
-
-def _sync_payload(pc: int, profile) -> bytes:
-    return pack_bits(
-        (3, 2),  # Format 3
-        (0, 2),  # Sync
-        (0, 1),  # branch
-        (0, profile.privilege_width),
-        (pc >> profile.iaddress_lsb, profile.address_bits),
-    )
 
 
 def _format2_payload(pc: int, profile) -> bytes:
@@ -98,7 +94,7 @@ def _kinds(events) -> list[str]:
 
 def test_linear_trace_has_no_spurious_gap_or_boundary() -> None:
     profile = default_profile("esp32c5")
-    used = bytes(14) + _pkt(1, _sync_payload(BASE, profile)) + _pkt(2, _support_payload())
+    used = bytes(14) + pack_packet(1, pack_sync_payload(BASE, profile)) + pack_packet(2, _support_payload())
     raw = used + bytes(8)
     buf = make_buffer(
         raw,
@@ -119,8 +115,8 @@ def test_linear_trace_has_no_spurious_gap_or_boundary() -> None:
 
 def _continuous_wrapped_buffer(*, target_index: int = 2) -> TraceBuffer:
     profile = default_profile("esp32c5")
-    sync = _pkt(1, _sync_payload(BASE, profile))
-    target = _pkt(target_index, _format2_payload(BASE + 8, profile))
+    sync = pack_packet(1, pack_sync_payload(BASE, profile))
+    target = pack_packet(target_index, _format2_payload(BASE + 8, profile))
     linear = bytes(14) + sync + target
     return _wrapped_buffer(linear, seam=14 + len(sync))
 
@@ -143,9 +139,9 @@ def test_circular_wrap_with_verified_packet_continuity_is_not_gap() -> None:
 
 
 def test_packet_fragments_on_opposite_sides_of_wrap_are_not_stitched() -> None:
-    pkt0 = _pkt(1, b"\xaa\xbb\xcc")
-    pkt1 = _pkt(2, b"\x11\x12\x13\x14\x15")
-    pkt2 = _pkt(3, b"\x21\x22\x23")
+    pkt0 = pack_packet(1, b"\xaa\xbb\xcc")
+    pkt1 = pack_packet(2, b"\x11\x12\x13\x14\x15")
+    pkt2 = pack_packet(3, b"\x21\x22\x23")
     linear = bytes(14) + pkt0 + pkt1 + pkt2
     linear += bytes(40 - len(linear))
     result = frame(linearize(_wrapped_buffer(linear, seam=24)))
@@ -213,9 +209,9 @@ def test_circular_wrap_keeps_walker_state() -> None:
 
 def test_valid_packets_before_later_anchor_are_not_discarded() -> None:
     profile = default_profile("esp32c5")
-    first = _pkt(1, _sync_payload(BASE, profile))
-    second = _pkt(2, _format2_payload(BASE + 8, profile))
-    third = _pkt(3, _sync_payload(BASE + 8, profile))
+    first = pack_packet(1, pack_sync_payload(BASE, profile))
+    second = pack_packet(2, _format2_payload(BASE + 8, profile))
+    third = pack_packet(3, pack_sync_payload(BASE + 8, profile))
     linear = first + second + bytes(14) + third
     buf = _wrapped_buffer(linear, seam=len(first) + len(second))
     image = FakeImage(BASE, NOP + JALR_X0_RA + NOP + JALR_X0_RA)
@@ -229,7 +225,7 @@ def test_valid_packets_before_later_anchor_are_not_discarded() -> None:
 
 def test_unaligned_prefix_before_anchor_is_real_gap() -> None:
     profile = default_profile("esp32c5")
-    valid = _pkt(7, _sync_payload(BASE, profile))
+    valid = pack_packet(7, pack_sync_payload(BASE, profile))
     used = b"\xff\x01\x02" + bytes(14) + valid
     buf = make_buffer(
         used,
@@ -246,9 +242,9 @@ def test_unaligned_prefix_before_anchor_is_real_gap() -> None:
 
 def test_malformed_packet_payload_is_real_gap_and_resets_walker() -> None:
     profile = default_profile("esp32c5")
-    sync1 = _pkt(1, _sync_payload(BASE, profile))
-    malformed = _pkt(2, b"\x02")  # Format 2 without an address field
-    sync2 = _pkt(3, _sync_payload(BASE + 8, profile))
+    sync1 = pack_packet(1, pack_sync_payload(BASE, profile))
+    malformed = pack_packet(2, b"\x02")  # Format 2 without an address field
+    sync2 = pack_packet(3, pack_sync_payload(BASE + 8, profile))
     used = bytes(14) + sync1 + malformed + sync2
     buf = make_buffer(
         used,
@@ -301,7 +297,7 @@ def test_execution_gap_clears_differential_address_anchor() -> None:
 
 def test_incomplete_frame_at_stream_end_is_gap() -> None:
     profile = default_profile("esp32c5")
-    used = bytes(14) + _pkt(1, _sync_payload(BASE, profile)) + bytes([8, 2, 0, 0x11])
+    used = bytes(14) + pack_packet(1, pack_sync_payload(BASE, profile)) + bytes([8, 2, 0, 0x11])
     raw = used + bytes(4)
     buf = make_buffer(
         raw,
@@ -322,7 +318,7 @@ def test_incomplete_frame_at_stream_end_is_gap() -> None:
 
 def test_fifo_overflow_is_trace_lost_gap() -> None:
     profile = default_profile("esp32c5")
-    used = bytes(14) + _pkt(1, _sync_payload(BASE, profile))
+    used = bytes(14) + pack_packet(1, pack_sync_payload(BASE, profile))
     raw = used + bytes(8)
     buf = make_buffer(
         raw,
@@ -341,7 +337,7 @@ def test_fifo_overflow_is_trace_lost_gap() -> None:
 
 def test_trace_disabled_is_execution_gap() -> None:
     profile = default_profile("esp32c5")
-    used = bytes(14) + _pkt(1, _sync_payload(BASE, profile)) + _pkt(2, _support_payload(enable=0))
+    used = bytes(14) + pack_packet(1, pack_sync_payload(BASE, profile)) + pack_packet(2, _support_payload(enable=0))
     buf = make_buffer(
         used,
         head=len(used),

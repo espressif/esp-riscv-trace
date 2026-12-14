@@ -198,6 +198,24 @@ def pack_bits(*fields: tuple[int, int]) -> bytes:
     return value.to_bytes((position + 7) // 8, "little")
 
 
+def pack_packet(index: int, payload: bytes = b"\xaa\xbb") -> bytes:
+    """Framed packet bytes with packet index ``index``."""
+    plen = 3 + len(payload)
+    assert 4 <= plen <= 13
+    return bytes([plen, index & 0xFF, (index >> 8) & 0xFF]) + payload
+
+
+def pack_sync_payload(pc: int, profile) -> bytes:
+    """Format 3 sync payload at ``pc``."""
+    return pack_bits(
+        (3, 2),  # Format 3
+        (0, 2),  # Sync
+        (0, 1),  # branch
+        (0, profile.privilege_width),
+        (pc >> profile.iaddress_lsb, profile.address_bits),
+    )
+
+
 def encode_jal(rd: int, imm: int) -> bytes:
     """Encode a 32-bit JAL with a signed byte offset."""
     assert imm % 2 == 0

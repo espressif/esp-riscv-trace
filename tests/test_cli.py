@@ -334,7 +334,7 @@ def test_iter_cores_yields_views_of_the_session() -> None:
         v = views[0]
         assert v.session is sess
         assert sess.resolver is not None
-        assert v.core.core_id == 0
+        assert v.core_id == 0
         assert v.note.chip == "esp32c5"
 
 
@@ -402,14 +402,9 @@ def test_merge_preserves_counter_type() -> None:
     assert isinstance(merged.unresolved_pcs, Counter)
 
 
-class _FakeCore:
-    def __init__(self, core_id: int) -> None:
-        self.core_id = core_id
-
-
 class _FakeView:
     def __init__(self, core_id: int) -> None:
-        self.core = _FakeCore(core_id)
+        self.core_id = core_id
         self.note = make_note(
             source=f"fake-core-{core_id}",
             core_id=core_id,

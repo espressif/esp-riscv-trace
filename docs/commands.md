@@ -96,8 +96,10 @@ instructions. The speedscope samples are in trace order, so its time order view 
 ```
 
 Event lines are instructions, `sync` (the decoder locks on a known PC), `trap`, `gap` (instruction continuity lost, for
-example FIFO overflow or a broken frame), `boundary` (the circular buffer wraps) and `warning`. Only gaps count as
-lost instructions.
+example FIFO overflow or a broken frame), `boundary` (the circular buffer wraps) and `warning`. The summary counts
+events. `gaps` is the number of gap events, not of missing instructions, since one gap can hide any number of them. An
+`untraced` gap loses no trace, the core only runs code the encoder does not trace. In a streamed capture, each bank
+switch adds an `epoch_boundary` gap.
 
 The encoder does not trace ROM code. A call into ROM shows as the jump with `next=untraced`, then a gap `untraced`,
 then a `sync` where the core comes back into traced code:
@@ -150,6 +152,10 @@ context switch and the next one.
    18.73   9069  branchy_work()                    /IDF_PROJECT/main/test_app_main.c:35
 ```
 
+`count` is the instructions retired on that line and `pct` its share of the decoded instructions (`denominator`).
+Instructions hidden in gaps are not counted, and the shares are not CPU time, since instructions take different numbers
+of cycles.
+
 `profile` writes one line per call stack with the instructions retired in it. Some lines of
 `esp-riscv-trace profile tests/esp32c5/coredump.elf --elf tests/built_apps/esp32c5.elf`:
 
@@ -171,7 +177,7 @@ open the file in [speedscope](https://www.speedscope.app) and choose Left Heavy.
 
 ## Profiling a running application
 
-One capture holds only the last few milliseconds before it stopped. For a profile of a running application, take
+A loop-mode capture holds only the last few milliseconds before it stopped. For a profile of a running application, take
 many captures and sum them with `stats`. Save this OpenOCD procedure as `sample.tcl`. It waits a random 0.5 to 1.5
 times `interval_ms` between captures, so periodic work does not line up with them:
 

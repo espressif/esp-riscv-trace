@@ -49,14 +49,18 @@ def format_note(note: TraceCaptureNote, command: str = "decode") -> list[str]:
     if note.wrap_reason is not None:
         lines.append(f"#                   wrap_reason={one_line(note.wrap_reason)}")
     lines.append(f"# buffer            capacity={note.capacity}  head_offset={note.head_offset}")
+    # A stream records the hardware status once, when it starts
+    hw_label = "stream_start" if note.stream_end is not None else "hw_status"
     lines.append(
-        f"# hw_status         fifo=0x{note.fifo_status_raw:08x}  intr=0x{note.intr_status_raw:08x}  "
+        f"# {hw_label:<18}fifo=0x{note.fifo_status_raw:08x}  intr=0x{note.intr_status_raw:08x}  "
         f"empty={'yes' if note.fifo_empty else 'no'}  "
         f"full={'yes' if note.memory_full else 'no'}  "
         f"overflow={'yes' if note.fifo_overflow else 'no'}"
     )
     emptied = "  fifo_emptied=no" if note.fifo_emptied is False else ""
     lines.append(f"# capture           reason={note.capture_reason}{emptied}")
+    if note.stream_end is not None:
+        lines.append(f"# stream            {_format_stream_end(note)}")
     if note.abi_minor > abi.ABI_MINOR:
         lines.append(
             f"# snapshot_abi      {note.abi_major}.{note.abi_minor}  supported={abi.ABI_MAJOR}.{abi.ABI_MINOR}"
@@ -71,8 +75,8 @@ def format_note(note: TraceCaptureNote, command: str = "decode") -> list[str]:
 def format_capture_set(captures: Sequence[tuple[TraceCaptureNote, TraceDiagnostic]], command: str) -> list[str]:
     """Return the header for the cores of several captures, one ``(note, diagnostic)`` per core.
 
-    The chip and ELF lines come from the first core. Every core gets one line with its summary counts, plus its ELF
-    check when that differs from the first one.
+    The chip and ELF lines come from the first core. Every core gets one line with its summary counts and the end of
+    its stream, plus its chip revision, ELF check and ROM ELF when they differ from the first one.
     """
     first = captures[0][0]
     lines = [f"# esp-riscv-trace {command}", _format_chip_line(first)]
@@ -82,10 +86,20 @@ def format_capture_set(captures: Sequence[tuple[TraceCaptureNote, TraceDiagnosti
         lines.append(rom_line)
     lines.append(f"# captures          {len({note.source for note, _diag in captures})}")
     for note, diag in captures:
-        sha = f"  elf_sha256={note.elf_sha_status}" if note.elf_sha_status != first.elf_sha_status else ""
+        extra = ""
+        if note.stream_end is not None:
+            extra += f"  {_format_stream_end(note)}"
+        if note.chip_revision != first.chip_revision:
+            extra += f"  revision={_format_revision(note)}"
+        if note.elf_sha_status != first.elf_sha_status:
+            extra += f"  elf_sha256={note.elf_sha_status}"
+        if (note.rom_elf_status, note.rom_elf_path) != (first.rom_elf_status, first.rom_elf_path):
+            extra += f"  rom_elf={note.rom_elf_status}"
+            if note.rom_elf_path:
+                extra += f"  rom_path={one_line(note.rom_elf_path)}"
         lines.append(
             f"#                   {one_line(note.source)}  core={note.core_id}  instructions={diag.instructions}  "
-            f"syncs={diag.syncs}  traps={diag.traps}  gaps={diag.gaps}{sha}"
+            f"syncs={diag.syncs}  traps={diag.traps}  gaps={diag.gaps}{extra}"
         )
     return lines
 
@@ -115,15 +129,34 @@ def format_raw_buffer(
 
     for off in range(0, len(raw), width):
         chunk = raw[off : off + width]
-        hex_part = " ".join(f"{b:02x}" for b in chunk)
-        hex_part = hex_part.ljust(width * 3 - 1)
-        ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
         at_head = head_valid and (
             off <= head_offset < off + len(chunk) or (head_offset == len(raw) and off + len(chunk) == len(raw))
         )
         marker = "  <- head" if at_head else ""
-        lines.append(f"# {off:08x}  {hex_part}  |{ascii_part}|{marker}")
+        lines.append(_hex_line(off, chunk, width) + marker)
     return lines
+
+
+def format_epoch_buffers(epochs: Sequence[tuple[int, bytes]], *, core_id: int, width: int = 16) -> Iterator[str]:
+    """Yield a hex dump of the bytes of one stream core, as ``(seq, bytes)`` per epoch in sequence order.
+
+    Offsets run on from one epoch to the next, as the frame offsets of the decoded events do.
+    """
+    yield f"# raw_buffer       core={core_id}  bytes={sum(len(raw) for _seq, raw in epochs)}"
+    if not epochs:
+        yield "#                  (empty)"
+    base = 0
+    for seq, raw in epochs:
+        yield f"# epoch            seq={seq}  off={base}  bytes={len(raw)}"
+        for off in range(0, len(raw), width):
+            yield _hex_line(base + off, raw[off : off + width], width)
+        base += len(raw)
+
+
+def _hex_line(off: int, chunk: bytes, width: int) -> str:
+    hex_part = " ".join(f"{b:02x}" for b in chunk).ljust(width * 3 - 1)
+    ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+    return f"# {off:08x}  {hex_part}  |{ascii_part}|"
 
 
 def _format_rom_elf_line(note: TraceCaptureNote) -> str | None:
@@ -215,8 +248,16 @@ def format_diagnostic(diag: TraceDiagnostic) -> list[str]:
 def _format_chip_line(note: TraceCaptureNote) -> str:
     chip = note.chip if note.chip is not None else "unknown"
     tid = f"0x{note.target_id:04x}" if note.target_id is not None else "none"
-    rev = f"0x{note.chip_revision:04x}" if note.chip_revision is not None else "none"
-    return f"# chip              {chip}  target_id={tid}  revision={rev}"
+    return f"# chip              {chip}  target_id={tid}  revision={_format_revision(note)}"
+
+
+def _format_revision(note: TraceCaptureNote) -> str:
+    return f"0x{note.chip_revision:04x}" if note.chip_revision is not None else "none"
+
+
+def _format_stream_end(note: TraceCaptureNote) -> str:
+    rvoc = f"  state={note.end_state}  error={note.end_error}" if note.end_state is not None else ""
+    return f"end={note.stream_end}{rvoc}"
 
 
 def _format_sha_status(note: TraceCaptureNote) -> str:

@@ -33,7 +33,7 @@ class TraceCore:
 
     @property
     def core_id(self) -> int:
-        return self._view.core.core_id
+        return self._view.core_id
 
     @property
     def note(self) -> TraceCaptureNote:

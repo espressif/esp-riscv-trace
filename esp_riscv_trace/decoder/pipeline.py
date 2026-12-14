@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 
 from ..elf import CodeImage
-from ..ir.events import TraceEvent
+from ..ir.events import TraceEvent, TraceGap
 from ..snapshot import abi
 from . import framing
 from .framing import Frame, FramingEvent, FramingResult
@@ -15,7 +15,7 @@ from .packets import Packet, PacketParseError
 from .packets_et20 import parse_et20
 from .packets_pt10 import parse_pt10
 from .params import DecoderProfile
-from .reconstruct import InputEvent, reconstruct
+from .reconstruct import GapReason, InputEvent, reconstruct
 from .ring import LinearizedBuffer
 
 PacketParser = Callable[[Frame, DecoderProfile], Packet]
@@ -26,11 +26,38 @@ def decode_events(
     profile: DecoderProfile,
     image: CodeImage,
     address_mode: abi.AddressMode,
+    offset: int = 0,
 ) -> Iterator[TraceEvent]:
-    """Frame, parse and reconstruct ``linear`` with the parser for ``profile.packet_format``."""
+    """Frame, parse and reconstruct ``linear`` with the parser for ``profile.packet_format``.
+
+    ``offset`` is the stream offset of the first byte of ``linear``.
+    """
     parser = parse_et20 if profile.packet_format == abi.PacketFormat.EFFICIENT_TRACE_2_0 else parse_pt10
-    stream = interleave(framing.frame(linear), parser, profile)
+    stream = interleave(framing.frame(linear, offset), parser, profile)
     return reconstruct(stream, image, profile, address_mode)
+
+
+def decode_epochs(
+    epochs: Sequence[tuple[int, LinearizedBuffer | None]],
+    profile: DecoderProfile,
+    image: CodeImage,
+    address_mode: abi.AddressMode,
+) -> Iterator[TraceEvent]:
+    """Decode each epoch with a fresh walker and mark the boundaries between epochs.
+
+    An epoch without bytes is None. Every epoch after the first one with bytes starts with a boundary, also an
+    epoch without bytes. Stream offsets run on from one epoch to the next, as if the epochs were one buffer.
+    """
+    offset = 0
+    started = False
+    for seq, linear in epochs:
+        if started:
+            yield TraceGap(reason=GapReason.EPOCH_BOUNDARY, detail=f"epoch {seq} starts", provenance=None)
+        if linear is None:
+            continue
+        started = True
+        yield from decode_events(linear, profile, image, address_mode, offset)
+        offset += len(linear.data)
 
 
 def interleave(result: FramingResult, parser: PacketParser, profile: DecoderProfile) -> Iterator[InputEvent]:
@@ -68,4 +95,4 @@ def _parse_or_error(frame: Frame, parser: PacketParser, profile: DecoderProfile)
         )
 
 
-__all__ = ["PacketParser", "decode_events", "interleave"]
+__all__ = ["PacketParser", "decode_epochs", "decode_events", "interleave"]

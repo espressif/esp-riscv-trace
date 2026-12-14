@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import coredump, espt
-from .base import Capture, ContainerError, TraceBuffer
+from .base import Capture, ContainerError, Epoch, TraceBuffer
 
 
 def load(path: str | Path) -> Capture:
@@ -25,6 +25,7 @@ def load(path: str | Path) -> Capture:
 __all__ = [
     "Capture",
     "ContainerError",
+    "Epoch",
     "TraceBuffer",
     "coredump",
     "espt",

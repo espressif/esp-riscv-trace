@@ -927,7 +927,7 @@ class _Walk:
 
 
 def _lost(gap: TraceGap) -> bool:
-    """Whether the gap lost trace. Untraced code loses none."""
+    """Whether the gap breaks instruction continuity beyond what the calling convention can account for."""
     return gap.reason != GapReason.UNTRACED
 
 

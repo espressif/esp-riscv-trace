@@ -75,6 +75,11 @@ class TraceCaptureNote:
     fifo_emptied: bool | None = None
     abi_major: int = abi.ABI_MAJOR
     abi_minor: int = abi.ABI_MINOR
+    # TERMINAL status or unterminated, None unless the capture is a stream
+    stream_end: str | None = None
+    # RVOC state and error from the TERMINAL entry of this core
+    end_state: str | None = None
+    end_error: str | None = None
 
 
 __all__ = [
