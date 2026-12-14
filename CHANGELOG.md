@@ -1,3 +1,10 @@
+## v0.4.0 (2026-12-14)
+
+### ✨ New Features
+
+- **containers**: Decode version 2 esptrace streams *(Erhan Kurubas - 152a9e2)*
+
+
 ## v0.3.0 (2026-11-23)
 
 ### ✨ New Features
